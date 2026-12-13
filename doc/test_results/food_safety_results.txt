@@ -1,0 +1,11 @@
+PASS initial_food_keeps_entry_and_exit
+PASS second_food_avoids_1_1_pocket
+second_food=(6,1)
+PASS 201_fixed_and_random_normal_games_win
+PASS 201_fixed_and_random_special_games_win
+PASS expired_special_replacement_is_safe
+PASS unreachable_region_never_receives_food
+PASS only_dead_end_returns_no_food
+PASS unsafe_space_is_not_full_board_win
+PASS truly_full_board_still_wins
+FOOD SAFETY RESULT passed=9 failed=0

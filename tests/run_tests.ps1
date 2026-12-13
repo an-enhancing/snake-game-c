@@ -8,6 +8,7 @@ New-Item -ItemType Directory -Path (Join-Path $testRunPath 'maps') -Force | Out-
 Copy-Item -LiteralPath (Join-Path $projectRoot 'maps\training.snake') -Destination (Join-Path $testRunPath 'maps\training.snake')
 $testCases = @(
     @{Source='test_core.c'; Name='core'; Extra=@()},
+    @{Source='test_food_safety.c'; Name='food_safety'; Extra=@()},
     @{Source='test_resources.c'; Name='resources'; Extra=@()},
     @{Source='test_timing.c'; Name='timing'; Extra=@('-Wno-unused-function')}
 )

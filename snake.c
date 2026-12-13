@@ -235,6 +235,39 @@ static int available_cell(const Game *g, int x, int y) {
            !body_contains_except_tail(g, p, 0);
 }
 
+/* 从蛇头出发标记当前可达的空格；墙、障碍物和蛇身都不能穿过。 */
+static void reachable_cells(const Game *g, unsigned char reachable[MAX_MAP_CELLS]) {
+    Point queue[MAX_MAP_CELLS];
+    int front = 0, back = 0;
+    memset(reachable, 0, MAX_MAP_CELLS);
+    queue[back++] = g->body[0];
+    reachable[cell_index(g, g->body[0].x, g->body[0].y)] = 1;
+    while (front < back) {
+        Point at = queue[front++];
+        for (int d = 0; d < 4; ++d) {
+            Point p = moved_point(at, (Direction)d);
+            if (!inside(g, p.x, p.y)) continue;
+            int i = cell_index(g, p.x, p.y);
+            if (reachable[i] || !available_cell(g, p.x, p.y)) continue;
+            reachable[i] = 1;
+            queue[back++] = p;
+        }
+    }
+}
+
+/* 障碍物模式的每份食物都须可达，并留有至少两个可达邻格，避开单入口死角。 */
+static int safe_food_cell(const Game *g, int x, int y, const unsigned char *reachable) {
+    if (!available_cell(g, x, y)) return 0;
+    if (!g->obstacles) return 1; /* 基础模式保留按行选择首个空格的规则。 */
+    if (!reachable[cell_index(g, x, y)]) return 0;
+    int exits = 0;
+    for (int d = 0; d < 4; ++d) {
+        Point p = moved_point((Point){x, y}, (Direction)d);
+        if (inside(g, p.x, p.y) && reachable[cell_index(g, p.x, p.y)]) ++exits;
+    }
+    return exits >= 2;
+}
+
 /* ==================== 选做1：随机食物辅助函数开始（含共用的基础食物生成） ==================== */
 static unsigned int next_random(Game *g) {
     /* 选做1：仅此处使用 rand()/srand()。标准库不能直接导出随机数内部状态，
@@ -253,12 +286,14 @@ static unsigned int next_random(Game *g) {
 }
 
 /*
- * 生成一份指定类型的食物；成功返回 1，没有合法空位则返回 0，并设置为无食物。
+ * 生成一份指定类型的食物；成功返回 1，没有安全空位则返回 0，并设置为无食物。
  * 基础模式按固定次序扫描；随机模式从伪随机位置开始，循环扫描到第一个合法格子。
  * 随机模式采用随机起点再顺序查找，并非对所有空格进行等概率抽样。
  */
 static int spawn_food(Game *g, FoodType type) {
     int total = g->width * g->height;
+    unsigned char reachable[MAX_MAP_CELLS];
+    if (g->obstacles) reachable_cells(g, reachable);
     /* 选做1：随机食物扫描分支开始。删除此分支时仍需保留下方基础扫描逻辑。 */
     if (g->random_food) {
         /* 将随机值限制到地图格子总数范围，作为一维扫描的起点。 */
@@ -267,7 +302,7 @@ static int spawn_food(Game *g, FoodType type) {
         for (int n = 0; n < total; ++n) {
             /* 取模实现从末尾绕回开头，再用取余和整除恢复 x、y 坐标。 */
             int i = (start + n) % total, x = i % g->width, y = i / g->width;
-            if (available_cell(g, x, y)) {
+            if (safe_food_cell(g, x, y, reachable)) {
                 /* 一次性设置位置、类型及年龄；food_age 从 0 开始计算已存活的移动步数。 */
                 g->food = (Point){x, y}; g->food_type = type; g->food_age = 0;
                 return 1;
@@ -275,10 +310,10 @@ static int spawn_food(Game *g, FoodType type) {
         }
     } else {
         /* 选做1：随机食物扫描分支结束；接下来是必做的确定性食物生成。 */
-        /* 必做规则：按先行后列的顺序，选择第一个未被蛇或障碍物占据的空地。 */
+        /* 按先行后列的顺序选择；启用障碍物时跳过不可达格和单入口死角。 */
         for (int y = 0; y < g->height; ++y)
             for (int x = 0; x < g->width; ++x)
-                if (available_cell(g, x, y)) {
+                if (safe_food_cell(g, x, y, reachable)) {
                     g->food = (Point){x, y}; g->food_type = type; g->food_age = 0;
                     return 1;
                 }
@@ -286,6 +321,16 @@ static int spawn_food(Game *g, FoodType type) {
     /* 遍历全部格子仍未成功，清除食物类型；坐标虽保留旧值，但 FOOD_NONE 表示它不再有效。 */
     g->food_type = FOOD_NONE;
     return 0;
+}
+/* 没有安全食物位置时结束：只有确实没有空格才算填满地图。 */
+static void finish_without_food(Game *g) {
+    for (int y = 0; y < g->height; ++y)
+        for (int x = 0; x < g->width; ++x)
+            if (available_cell(g, x, y)) {
+                g->status = GAME_LOST; g->reason = END_NO_PATH;
+                return;
+            }
+    g->status = GAME_WON; g->reason = END_FULL;
 }
 /* ==================== 选做1：随机食物辅助函数结束（spawn_food 仍供基础模式使用） ==================== */
 
@@ -498,23 +543,42 @@ fail:
 }
 
 /* ==================== 选做4：固定障碍物初始化开始 ==================== */
+/* 判断 p 是否与食物四邻相接；紧贴食物的格子不放障碍，保证食物至少留有进入通道。 */
+static int adjacent_to_food(const Game *g, Point p) {
+    for (int d = 0; d < 4; ++d)
+        if (same_point(moved_point(p, (Direction)d), g->food)) return 1;
+    return 0;
+}
+
+/* 共用可达性检查，不另行分配内存；供开局放置障碍物时使用。 */
+static int food_reachable(const Game *g) {
+    unsigned char reachable[MAX_MAP_CELLS];
+    reachable_cells(g, reachable);
+    return inside(g, g->food.x, g->food.y) &&
+           reachable[cell_index(g, g->food.x, g->food.y)];
+}
+
 /* 在现有地图内放三个固定障碍物，不修改原始地形文件；成功放满三个返回 1。 */
 static int setup_obstacles(Game *g) {
     int total = g->width * g->height, placed = 0;
     /* 释放旧障碍物记录后重新分配，并用 calloc 全部清零，表示初始均无障碍。 */
     free(g->obstacles); g->obstacles = (unsigned char *)calloc((size_t)total, 1);
     if (!g->obstacles) return 0;
-    /* 按行扫描内部空地，固定放置顺序，避开蛇身和初始食物；重开时位置相同。 */
+    /* 按行扫描内部空地，固定放置顺序，避开蛇身、初始食物及其四邻；重开时位置相同。 */
     /* 只扫描内部格子，且 placed 达到 3 就停止，保证位置固定、循环有限。 */
     for (int y = 1; y < g->height - 1 && placed < 3; ++y)
         for (int x = 1; x < g->width - 1 && placed < 3; ++x) {
             int i = cell_index(g, x, y); Point p = {x, y};
-            /* 候选格必须是空地、不含初始食物且不含蛇身；满足后标记为障碍并增加计数。 */
-            if (g->terrain[i] == '.' && !same_point(p, g->food) && !body_contains_except_tail(g, p, 0)) {
-                g->obstacles[i] = 1; ++placed;
+            /* 候选格必须是空地、不含初始食物及其邻格、且不含蛇身。 */
+            if (g->terrain[i] == '.' && !same_point(p, g->food) &&
+                !adjacent_to_food(g, p) && !body_contains_except_tail(g, p, 0)) {
+                g->obstacles[i] = 1;
+                /* 试放后验证食物仍可达；会堵死路的格子退回，继续向后扫描。 */
+                if (food_reachable(g)) ++placed;
+                else g->obstacles[i] = 0;
             }
         }
-    /* 空地不足三个时返回失败，调用方会提示并清理本局。 */
+    /* 安全空位不足三个时返回失败，调用方会提示并清理本局。 */
     return placed == 3;
 }
 /* ==================== 选做4：固定障碍物初始化结束 ==================== */
@@ -756,14 +820,14 @@ static int step_game(Game *g, int has_turn, Direction requested, History *histor
          * 第一次吃普通食物后即可出现特殊食物，因此原图目标为 3 也能体验。
          */
         FoodType type = g->special_food && eaten % 2 == 1 ? FOOD_SPECIAL : FOOD_NORMAL;
-        if (!spawn_food(g, type)) { g->status = GAME_WON; g->reason = END_FULL; }
+        if (!spawn_food(g, type)) finish_without_food(g);
         /* 选做3：生成结束；spawn_food 同时保留选做1随机／基础确定性规则。 */
     } else {
         memmove(g->body + 1, g->body, (size_t)(g->length - 1) * sizeof(Point));
         g->body[0] = next;
         /* 选做3：特殊食物过期开始。仅实际移动消耗寿命，暂停和等待均不消耗。 */
         if (g->food_type == FOOD_SPECIAL && ++g->food_age >= SPECIAL_LIFE) {
-            if (!spawn_food(g, FOOD_NORMAL)) { g->status = GAME_WON; g->reason = END_FULL; }
+            if (!spawn_food(g, FOOD_NORMAL)) finish_without_food(g);
         }
         /* 选做3：过期结束。 */
     }

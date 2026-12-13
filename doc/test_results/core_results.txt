@@ -55,7 +55,7 @@ Replay verified: score 10/10, length 4/4, steps 5/5, status 3/3.
 PASS replay_roundtrip_mode_0
 Replay verified: score 40/40, length 6/6, steps 12/12, status 2/2.
 PASS replay_roundtrip_mode_1
-Replay verified: score 10/10, length 4/4, steps 4/4, status 3/3.
+Replay verified: score 30/30, length 6/6, steps 7/7, status 2/2.
 PASS replay_roundtrip_mode_2
 Replay verified: score 0/0, length 3/3, steps 0/0, status 4/4.
 PASS replay_roundtrip_mode_3
